@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 import argparse
+import json
+import os
 import sys
 from decimal import Decimal
 
@@ -8,9 +10,22 @@ from bank_reconciliation.config import (
     DEFAULT_AMOUNT_TOLERANCE,
     DEFAULT_DESCRIPTION_SIMILARITY_THRESHOLD,
 )
-from bank_reconciliation.io_utils import CSVReader
+from bank_reconciliation.io_utils import CSVReader, ColumnMapping
 from bank_reconciliation.reconciler import Reconciler
 from bank_reconciliation.report_generator import ReportGenerator
+
+
+def parse_column_mapping(arg_value: str) -> ColumnMapping:
+    if arg_value is None:
+        return None
+    
+    if os.path.exists(arg_value):
+        return ColumnMapping.from_file(arg_value)
+    
+    try:
+        return ColumnMapping.from_json(arg_value)
+    except json.JSONDecodeError:
+        raise ValueError(f"无效的列映射配置: {arg_value}")
 
 
 def main():
@@ -26,7 +41,12 @@ def main():
   python reconcile.py -b bank.csv -c company.csv -d 3 -a 0.05 -s 0.7
   
   # 输出报告到文件
-  python reconcile.py -b bank.csv -c company.csv -o report.txt -j report.json
+  python reconcile.py -b bank.csv -c company.csv -o report.txt -j report.json -x report.xlsx
+  
+  # 自定义CSV列映射
+  python reconcile.py -b bank.csv -c company.csv \
+      --bank-column-map '{"date": "交易日期", "amount": "交易金额", "description": "摘要"}' \
+      --company-column-map column_mapping.json
         """,
     )
     
@@ -59,6 +79,21 @@ def main():
         help=f"描述相似度阈值 0.0-1.0 (默认: {DEFAULT_DESCRIPTION_SIMILARITY_THRESHOLD})",
     )
     parser.add_argument(
+        "--bank-column-map",
+        type=str,
+        help="银行CSV列名映射，可以是JSON字符串或配置文件路径",
+    )
+    parser.add_argument(
+        "--company-column-map",
+        type=str,
+        help="企业CSV列名映射，可以是JSON字符串或配置文件路径",
+    )
+    parser.add_argument(
+        "--column-map",
+        type=str,
+        help="统一的CSV列名映射配置文件路径",
+    )
+    parser.add_argument(
         "-o", "--output",
         help="输出文本报告的文件路径",
     )
@@ -67,12 +102,39 @@ def main():
         help="输出JSON报告的文件路径",
     )
     parser.add_argument(
+        "-x", "--excel-output",
+        help="输出Excel报告的文件路径",
+    )
+    parser.add_argument(
         "-v", "--verbose",
         action="store_true",
         help="显示详细输出",
     )
+    parser.add_argument(
+        "--no-conflict-detection",
+        action="store_true",
+        help="禁用多对一冲突检测",
+    )
     
     args = parser.parse_args()
+    
+    bank_column_mapping = None
+    company_column_mapping = None
+    
+    if args.column_map:
+        if os.path.exists(args.column_map):
+            with open(args.column_map, 'r', encoding='utf-8') as f:
+                config = json.load(f)
+            if "bank" in config:
+                bank_column_mapping = ColumnMapping(config["bank"])
+            if "company" in config:
+                company_column_mapping = ColumnMapping(config["company"])
+    
+    if args.bank_column_map:
+        bank_column_mapping = parse_column_mapping(args.bank_column_map)
+    
+    if args.company_column_map:
+        company_column_mapping = parse_column_mapping(args.company_column_map)
     
     if args.verbose:
         print("=" * 60)
@@ -84,17 +146,28 @@ def main():
         print(f"  日期容忍度: ±{args.date_tolerance} 天")
         print(f"  金额容忍度: ±{args.amount_tolerance}")
         print(f"  描述相似度阈值: {args.similarity_threshold:.0%}")
+        print(f"  冲突检测: {'禁用' if args.no_conflict_detection else '启用'}")
+        if bank_column_mapping:
+            print(f"  银行列映射: {bank_column_mapping.to_dict()}")
+        if company_column_mapping:
+            print(f"  企业列映射: {company_column_mapping.to_dict()}")
     
     try:
         if args.verbose:
             print("\n正在读取银行流水...")
-        bank_trans = CSVReader.read_bank_statement(args.bank_statement)
+        bank_trans = CSVReader.read_bank_statement(
+            args.bank_statement, 
+            column_mapping=bank_column_mapping
+        )
         if args.verbose:
             print(f"  读取到 {len(bank_trans)} 条银行记录")
         
         if args.verbose:
             print("正在读取企业账务...")
-        company_trans = CSVReader.read_company_books(args.company_books)
+        company_trans = CSVReader.read_company_books(
+            args.company_books, 
+            column_mapping=company_column_mapping
+        )
         if args.verbose:
             print(f"  读取到 {len(company_trans)} 条企业记录")
         
@@ -105,6 +178,7 @@ def main():
             date_tolerance_days=args.date_tolerance,
             amount_tolerance=Decimal(str(args.amount_tolerance)),
             description_threshold=args.similarity_threshold,
+            detect_conflicts=not args.no_conflict_detection,
         )
         
         result = reconciler.reconcile(bank_trans, company_trans)
@@ -117,6 +191,8 @@ def main():
             print(f"    模糊匹配: {stats['fuzzy_matched_count']} 条")
             print(f"  银行独有: {stats['bank_only_count']} 条")
             print(f"  企业独有: {stats['company_only_count']} 条")
+            if stats.get('conflict_count', 0) > 0:
+                print(f"  冲突待确认: {stats['conflict_count']} 条")
             print(f"  匹配率 (银行): {stats['match_rate_bank']}%")
             print(f"  匹配率 (企业): {stats['match_rate_company']}%")
         
@@ -124,6 +200,9 @@ def main():
         
         if args.json_output:
             ReportGenerator.generate_json_report(result, args.json_output)
+        
+        if args.excel_output:
+            ReportGenerator.generate_excel_report(result, args.excel_output)
         
         if not args.output and not args.verbose:
             print(text_report)
