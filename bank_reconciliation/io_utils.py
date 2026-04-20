@@ -148,17 +148,18 @@ def parse_amount(amount_str: str, transaction_type: str = None, direction: str =
     if is_negative:
         amount = -amount
     
-    if transaction_type == "DEBIT" and amount > 0:
-        amount = -amount
-    elif transaction_type == "CREDIT" and amount < 0:
-        amount = abs(amount)
-    
-    if direction == "EXPENSE" and amount > 0:
-        amount = -amount
-    elif direction == "INCOME" and amount < 0:
-        amount = abs(amount)
-    
     return amount
+
+
+def count_csv_columns(file_path: str, encoding: str = "utf-8") -> int:
+    max_columns = 0
+    with open(file_path, "r", encoding=encoding) as f:
+        reader = csv.reader(f)
+        for row in reader:
+            col_count = len(row)
+            if col_count > max_columns:
+                max_columns = col_count
+    return max_columns if max_columns > 0 else 10
 
 
 class CSVReader:
@@ -171,16 +172,18 @@ class CSVReader:
         file_path: str, 
         column_mapping: ColumnMapping = None,
         has_header: bool = True,
+        encoding: str = "utf-8",
     ) -> List[Transaction]:
         transactions = []
         
-        with open(file_path, "r", encoding="utf-8") as f:
+        column_count = count_csv_columns(file_path, encoding)
+        fieldnames = [f"col_{i}" for i in range(column_count)]
+        
+        with open(file_path, "r", encoding=encoding) as f:
             if has_header:
                 reader = csv.DictReader(f)
             else:
-                content = f.read()
-                f.seek(0)
-                reader = csv.DictReader(f, fieldnames=[f"col_{i}" for i in range(10)])
+                reader = csv.DictReader(f, fieldnames=fieldnames)
             
             for idx, row in enumerate(reader):
                 try:
@@ -214,7 +217,7 @@ class CSVReader:
                         transaction_type = "CREDIT"
                     elif amount_str:
                         transaction_type = infer_transaction_type(type_str, amount_str)
-                        amount = parse_amount(amount_str, transaction_type)
+                        amount = parse_amount(amount_str)
                     
                     if date_str is None:
                         raise ValueError(f"缺少日期列，行数据: {row}")
@@ -240,16 +243,18 @@ class CSVReader:
         file_path: str, 
         column_mapping: ColumnMapping = None,
         has_header: bool = True,
+        encoding: str = "utf-8",
     ) -> List[Transaction]:
         transactions = []
         
-        with open(file_path, "r", encoding="utf-8") as f:
+        column_count = count_csv_columns(file_path, encoding)
+        fieldnames = [f"col_{i}" for i in range(column_count)]
+        
+        with open(file_path, "r", encoding=encoding) as f:
             if has_header:
                 reader = csv.DictReader(f)
             else:
-                content = f.read()
-                f.seek(0)
-                reader = csv.DictReader(f, fieldnames=[f"col_{i}" for i in range(10)])
+                reader = csv.DictReader(f, fieldnames=fieldnames)
             
             for idx, row in enumerate(reader):
                 try:
@@ -287,7 +292,7 @@ class CSVReader:
                         direction = "INCOME"
                     elif amount_str:
                         direction = infer_direction(direction_str, amount_str)
-                        amount = parse_amount(amount_str, direction=direction)
+                        amount = parse_amount(amount_str)
                     
                     transaction_type = "DEBIT" if amount < 0 else "CREDIT" if amount > 0 else "UNKNOWN"
                     

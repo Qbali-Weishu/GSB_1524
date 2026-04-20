@@ -268,6 +268,9 @@ class ReportGenerator:
         title_font = Font(bold=True, size=14)
         subheader_font = Font(bold=True, size=11)
         
+        default_alignment = Alignment(horizontal="left", vertical="center", wrap_text=False)
+        wrap_alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+        
         thin_border = Border(
             left=Side(style='thin'),
             right=Side(style='thin'),
@@ -373,7 +376,11 @@ class ReportGenerator:
             for col_idx, value in enumerate(row_data):
                 cell = ws_matched.cell(row=row_idx, column=col_idx + 1, value=value)
                 cell.border = thin_border
-                cell.alignment = Alignment(vertical="center")
+                
+                if col_idx == 5 or col_idx == 10:
+                    cell.alignment = wrap_alignment
+                else:
+                    cell.alignment = default_alignment
                 
                 col_letter = get_column_letter(col_idx + 1)
                 
@@ -398,12 +405,12 @@ class ReportGenerator:
         ws_matched.column_dimensions['C'].width = 12
         ws_matched.column_dimensions['D'].width = 12
         ws_matched.column_dimensions['E'].width = 8
-        ws_matched.column_dimensions['F'].width = 30
+        ws_matched.column_dimensions['F'].width = 50
         ws_matched.column_dimensions['G'].width = 12
         ws_matched.column_dimensions['H'].width = 12
         ws_matched.column_dimensions['I'].width = 12
         ws_matched.column_dimensions['J'].width = 8
-        ws_matched.column_dimensions['K'].width = 30
+        ws_matched.column_dimensions['K'].width = 50
         ws_matched.column_dimensions['L'].width = 12
         ws_matched.column_dimensions['M'].width = 10
         ws_matched.column_dimensions['N'].width = 10
@@ -435,15 +442,19 @@ class ReportGenerator:
             for col_idx, value in enumerate(row_data):
                 cell = ws_bank_only.cell(row=row_idx, column=col_idx + 1, value=value)
                 cell.border = thin_border
-                cell.alignment = Alignment(vertical="center")
                 cell.fill = red_fill
                 cell.font = red_font
+                
+                if col_idx == 4:
+                    cell.alignment = wrap_alignment
+                else:
+                    cell.alignment = default_alignment
         
         ws_bank_only.column_dimensions['A'].width = 6
         ws_bank_only.column_dimensions['B'].width = 12
         ws_bank_only.column_dimensions['C'].width = 12
         ws_bank_only.column_dimensions['D'].width = 8
-        ws_bank_only.column_dimensions['E'].width = 40
+        ws_bank_only.column_dimensions['E'].width = 50
         ws_bank_only.column_dimensions['F'].width = 12
         ws_bank_only.column_dimensions['G'].width = 15
         
@@ -472,15 +483,19 @@ class ReportGenerator:
             for col_idx, value in enumerate(row_data):
                 cell = ws_company_only.cell(row=row_idx, column=col_idx + 1, value=value)
                 cell.border = thin_border
-                cell.alignment = Alignment(vertical="center")
                 cell.fill = yellow_fill
                 cell.font = yellow_font
+                
+                if col_idx == 4:
+                    cell.alignment = wrap_alignment
+                else:
+                    cell.alignment = default_alignment
         
         ws_company_only.column_dimensions['A'].width = 6
         ws_company_only.column_dimensions['B'].width = 12
         ws_company_only.column_dimensions['C'].width = 12
         ws_company_only.column_dimensions['D'].width = 8
-        ws_company_only.column_dimensions['E'].width = 40
+        ws_company_only.column_dimensions['E'].width = 50
         ws_company_only.column_dimensions['F'].width = 12
         ws_company_only.column_dimensions['G'].width = 18
         
@@ -522,25 +537,29 @@ class ReportGenerator:
                     for col_idx, value in enumerate(row_data):
                         cell = ws_conflicts.cell(row=row_idx, column=col_idx + 1, value=value)
                         cell.border = thin_border
-                        cell.alignment = Alignment(vertical="center")
                         cell.fill = red_fill
                         cell.font = red_font
+                        
+                        if col_idx == 2 or col_idx == 5 or col_idx == 12:
+                            cell.alignment = wrap_alignment
+                        else:
+                            cell.alignment = default_alignment
                     
                     row_idx += 1
             
             ws_conflicts.column_dimensions['A'].width = 6
             ws_conflicts.column_dimensions['B'].width = 15
-            ws_conflicts.column_dimensions['C'].width = 30
+            ws_conflicts.column_dimensions['C'].width = 50
             ws_conflicts.column_dimensions['D'].width = 12
             ws_conflicts.column_dimensions['E'].width = 15
-            ws_conflicts.column_dimensions['F'].width = 30
+            ws_conflicts.column_dimensions['F'].width = 50
             ws_conflicts.column_dimensions['G'].width = 12
             ws_conflicts.column_dimensions['H'].width = 12
             ws_conflicts.column_dimensions['I'].width = 12
             ws_conflicts.column_dimensions['J'].width = 10
             ws_conflicts.column_dimensions['K'].width = 10
             ws_conflicts.column_dimensions['L'].width = 10
-            ws_conflicts.column_dimensions['M'].width = 30
+            ws_conflicts.column_dimensions['M'].width = 50
         
         try:
             wb.save(output_file)

@@ -106,25 +106,30 @@ class Reconciler:
         amount_tolerance: Decimal = Decimal(str(DEFAULT_AMOUNT_TOLERANCE)),
         description_threshold: float = DEFAULT_DESCRIPTION_SIMILARITY_THRESHOLD,
         detect_conflicts: bool = True,
-        verbose: bool = False,
+        verbose: int = 0,
     ):
         self.date_tolerance_days = date_tolerance_days
         self.amount_tolerance = amount_tolerance
         self.description_threshold = description_threshold
         self.detect_conflicts = detect_conflicts
         self.verbose = verbose
-        
-        if verbose:
-            logging.basicConfig(level=logging.DEBUG)
-            logger.setLevel(logging.DEBUG)
     
-    def _log(self, level: str, msg: str):
-        if self.verbose:
-            if level == "debug":
-                logger.debug(msg)
-            elif level == "info":
-                logger.info(msg)
-            print(msg)
+    def _log(self, level: int, msg: str):
+        if self.verbose >= 1:
+            logger.log(level, msg)
+        
+        if self.verbose >= 2:
+            print(f"[LOG] {msg}")
+    
+    def _log_debug(self, msg: str):
+        if self.verbose >= 2:
+            logger.debug(msg)
+            print(f"[DEBUG] {msg}")
+    
+    def _log_info(self, msg: str):
+        if self.verbose >= 1:
+            logger.info(msg)
+            print(f"[INFO] {msg}")
     
     def _group_by_date(
         self, 
@@ -141,33 +146,17 @@ class Reconciler:
             dates.append(base_date + timedelta(days=i))
         return dates
     
-    def _is_direction_match(
-        self, 
-        bank_trans: Transaction, 
-        company_trans: Transaction
-    ) -> Tuple[bool, str]:
-        bank_is_expense = bank_trans.is_debit() or bank_trans.amount < 0
-        bank_is_income = bank_trans.is_credit() or bank_trans.amount > 0
-        company_is_expense = company_trans.is_expense() or company_trans.amount < 0
-        company_is_income = company_trans.is_income() or company_trans.amount > 0
-        
-        if bank_is_expense and company_is_expense:
-            return True, "银行支出 == 企业支出"
-        elif bank_is_income and company_is_income:
-            return True, "银行收入 == 企业收入"
-        elif bank_is_expense and company_is_income:
-            return False, "方向不匹配: 银行支出 vs 企业收入"
-        elif bank_is_income and company_is_expense:
-            return False, "方向不匹配: 银行收入 vs 企业支出"
-        
-        return True, "方向未知，假设兼容"
-    
     def reconcile(
         self,
         bank_transactions: List[Transaction],
         company_transactions: List[Transaction],
     ) -> ReconciliationResult:
-        self._log("info", f"开始对账: 银行 {len(bank_transactions)} 条, 企业 {len(company_transactions)} 条")
+        if not bank_transactions:
+            raise ValueError("银行记录为空，请检查文件")
+        if not company_transactions:
+            raise ValueError("企业记录为空，请检查文件")
+        
+        self._log_info(f"开始对账: 银行 {len(bank_transactions)} 条, 企业 {len(company_transactions)} 条")
         
         all_bank = {t.id: t for t in bank_transactions}
         all_company = {t.id: t for t in company_transactions}
@@ -199,7 +188,7 @@ class Reconciler:
             conflicts=conflicts,
         )
         
-        self._log("info", f"对账完成: 已匹配 {len(matched_results)} 条, 银行独有 {len(bank_unmatched)} 条, 企业独有 {len(company_unmatched)} 条, 冲突 {len(conflicts)} 条")
+        self._log_info(f"对账完成: 已匹配 {len(matched_results)} 条, 银行独有 {len(bank_unmatched)} 条, 企业独有 {len(company_unmatched)} 条, 冲突 {len(conflicts)} 条")
         
         return result
     
@@ -209,27 +198,27 @@ class Reconciler:
         company_unmatched: Dict[str, Transaction],
         matched_results: List[MatchResult],
     ) -> List[MatchResult]:
-        self._log("debug", "执行精确匹配...")
+        self._log_debug("执行精确匹配...")
         
-        bank_by_key: Dict[Tuple[Decimal, date, str], List[Transaction]] = defaultdict(list)
+        bank_by_key: Dict[Tuple[Decimal, date], List[Transaction]] = defaultdict(list)
         for trans in bank_unmatched.values():
-            direction_key = "EXPENSE" if (trans.is_debit() or trans.amount < 0) else "INCOME"
-            key = (trans.get_abs_amount(), trans.date, direction_key)
+            key = (trans.get_abs_amount(), trans.date)
             bank_by_key[key].append(trans)
         
-        company_by_key: Dict[Tuple[Decimal, date, str], List[Transaction]] = defaultdict(list)
+        company_by_key: Dict[Tuple[Decimal, date], List[Transaction]] = defaultdict(list)
         for trans in company_unmatched.values():
-            direction_key = "EXPENSE" if (trans.is_expense() or trans.amount < 0) else "INCOME"
-            key = (trans.get_abs_amount(), trans.date, direction_key)
+            key = (trans.get_abs_amount(), trans.date)
             company_by_key[key].append(trans)
         
         matched_bank_ids = set()
         matched_company_ids = set()
         
         for key in set(bank_by_key.keys()) & set(company_by_key.keys()):
-            abs_amount, trans_date, direction = key
+            abs_amount, trans_date = key
             bank_list = bank_by_key[key]
             company_list = company_by_key[key]
+            
+            self._log_debug(f"  处理匹配组: 金额={abs_amount}, 日期={trans_date}, 银行候选={len(bank_list)}条, 企业候选={len(company_list)}条")
             
             for bank_trans in bank_list:
                 if bank_trans.id in matched_bank_ids:
@@ -239,12 +228,10 @@ class Reconciler:
                     if company_trans.id in matched_company_ids:
                         continue
                     
-                    direction_ok, direction_note = self._is_direction_match(bank_trans, company_trans)
+                    direction_ok, direction_note = is_direction_compatible(bank_trans, company_trans)
                     if not direction_ok:
-                        self._log("debug", f"  跳过 [精确匹配候选] 银行 {bank_trans.id} <-> 企业 {company_trans.id}: {direction_note}")
+                        self._log_debug(f"  跳过 [方向不匹配] 银行 {bank_trans.id} <-> 企业 {company_trans.id}: {direction_note}")
                         continue
-                    
-                    desc_sim = string_similarity(bank_trans.description, company_trans.description)
                     
                     date_ok, date_diff = date_match(bank_trans.date, company_trans.date, self.date_tolerance_days)
                     amount_ok, amount_diff = amount_match(
@@ -256,6 +243,11 @@ class Reconciler:
                     if not date_ok or not amount_ok:
                         continue
                     
+                    desc_sim = string_similarity(bank_trans.description, company_trans.description)
+                    
+                    match_type = "exact"
+                    is_match_flag = False
+                    
                     if desc_sim >= 0.95:
                         is_match_flag = True
                         match_type = "exact"
@@ -263,10 +255,18 @@ class Reconciler:
                         is_match_flag = True
                         match_type = "fuzzy"
                     else:
-                        self._log("debug", f"  跳过 [精确匹配候选] 银行 {bank_trans.id} <-> 企业 {company_trans.id}: 描述相似度 {desc_sim:.2%} 低于阈值")
+                        self._log_debug(f"  跳过 [描述不匹配] 银行 {bank_trans.id} <-> 企业 {company_trans.id}: 相似度 {desc_sim:.2%} 低于阈值 {self.description_threshold:.0%}")
                         continue
                     
                     if is_match_flag:
+                        match_score = 0.0
+                        if date_ok:
+                            match_score += 0.3
+                        if amount_ok:
+                            match_score += 0.3
+                        if desc_sim >= self.description_threshold:
+                            match_score += desc_sim * 0.4
+                        
                         match_details = {
                             "date_match": date_ok,
                             "date_diff_days": date_diff,
@@ -279,11 +279,11 @@ class Reconciler:
                             "description_match": desc_sim >= self.description_threshold,
                             "direction_match": direction_ok,
                             "direction_note": direction_note,
-                            "match_score": 0.3 + 0.3 + desc_sim * 0.4,
+                            "match_score": match_score,
                             "overall_match": True,
                         }
                         
-                        self._log("debug", f"  ✅ 精确匹配成功: 银行 {bank_trans.id} <-> 企业 {company_trans.id} (相似度 {desc_sim:.2%})")
+                        self._log_debug(f"  ✅ {match_type.upper()}匹配成功: 银行 {bank_trans.id} <-> 企业 {company_trans.id} (相似度 {desc_sim:.2%}, 日期差 {date_diff}天, 金额差 {amount_diff})")
                         
                         matched_results.append(MatchResult(
                             bank_transaction=bank_trans,
@@ -303,7 +303,7 @@ class Reconciler:
             if company_id in company_unmatched:
                 del company_unmatched[company_id]
         
-        self._log("debug", f"精确匹配完成: 新增 {len(matched_bank_ids)} 条匹配")
+        self._log_debug(f"精确匹配完成: 新增 {len(matched_bank_ids)} 条匹配")
         return matched_results
     
     def _fuzzy_match_grouped(
@@ -315,7 +315,7 @@ class Reconciler:
         if not bank_unmatched or not company_unmatched:
             return matched_results
         
-        self._log("debug", f"执行模糊匹配: 剩余银行 {len(bank_unmatched)} 条, 企业 {len(company_unmatched)} 条")
+        self._log_debug(f"执行模糊匹配: 剩余银行 {len(bank_unmatched)} 条, 企业 {len(company_unmatched)} 条")
         
         bank_groups = self._group_by_date(list(bank_unmatched.values()))
         company_groups = self._group_by_date(list(company_unmatched.values()))
@@ -349,6 +349,8 @@ class Reconciler:
             if not bank_candidates or not company_candidates:
                 continue
             
+            self._log_debug(f"  处理日期组 {current_date}: 银行候选 {len(bank_candidates)} 条, 企业候选 {len(company_candidates)} 条")
+            
             for bank_trans in bank_candidates:
                 if bank_trans.id in matched_bank_ids:
                     continue
@@ -362,27 +364,27 @@ class Reconciler:
                     if company_trans.id in matched_company_ids:
                         continue
                     
-                    direction_ok, direction_note = self._is_direction_match(bank_trans, company_trans)
+                    direction_ok, direction_note = is_direction_compatible(bank_trans, company_trans)
                     if not direction_ok:
-                        self._log("debug", f"  跳过 [模糊候选] 银行 {bank_trans.id} <-> 企业 {company_trans.id}: {direction_note}")
+                        self._log_debug(f"  跳过 [方向不匹配] 银行 {bank_trans.id} <-> 企业 {company_trans.id}: {direction_note}")
                         continue
                     
                     date_ok, date_diff = date_match(bank_trans.date, company_trans.date, self.date_tolerance_days)
                     if not date_ok:
-                        self._log("debug", f"  跳过 [模糊候选] 银行 {bank_trans.id} <-> 企业 {company_trans.id}: 日期差 {date_diff} 天超出容忍")
+                        self._log_debug(f"  跳过 [日期超出] 银行 {bank_trans.id} <-> 企业 {company_trans.id}: 日期差 {date_diff} 天 > 容忍度 {self.date_tolerance_days} 天")
                         continue
                     
                     company_abs = company_trans.get_abs_amount()
                     amount_ok, amount_diff = amount_match(bank_abs, company_abs, self.amount_tolerance)
                     if not amount_ok:
-                        self._log("debug", f"  跳过 [模糊候选] 银行 {bank_trans.id} <-> 企业 {company_trans.id}: 金额差 {amount_diff} 超出容忍")
+                        self._log_debug(f"  跳过 [金额超出] 银行 {bank_trans.id} <-> 企业 {company_trans.id}: 金额差 {amount_diff} > 容忍度 {self.amount_tolerance}")
                         continue
                     
                     desc_sim = string_similarity(bank_trans.description, company_trans.description)
                     desc_ok = desc_sim >= self.description_threshold
                     
                     if not desc_ok:
-                        self._log("debug", f"  跳过 [模糊候选] 银行 {bank_trans.id} <-> 企业 {company_trans.id}: 描述相似度 {desc_sim:.2%} 低于阈值")
+                        self._log_debug(f"  跳过 [描述不匹配] 银行 {bank_trans.id} <-> 企业 {company_trans.id}: 相似度 {desc_sim:.2%} < 阈值 {self.description_threshold:.0%}")
                         continue
                     
                     match_score = 0.0
@@ -393,7 +395,10 @@ class Reconciler:
                     if desc_ok:
                         match_score += desc_sim * 0.4
                     
-                    self._log("debug", f"  📊 模糊候选: 银行 {bank_trans.id} <-> 企业 {company_trans.id}: 相似度 {desc_sim:.2%}, 日期差 {date_diff}天, 金额差 {amount_diff}, 分数 {match_score:.2f}")
+                    self._log_debug(f"  📊 候选匹配: 银行 {bank_trans.id} <-> 企业 {company_trans.id}")
+                    self._log_debug(f"      相似度: {desc_sim:.2%}, 日期差: {date_diff}天, 金额差: {amount_diff}, 分数: {match_score:.2f}")
+                    self._log_debug(f"      银行描述: {bank_trans.description[:40]}...")
+                    self._log_debug(f"      企业描述: {company_trans.description[:40]}...")
                     
                     if match_score > best_score:
                         best_score = match_score
@@ -418,7 +423,7 @@ class Reconciler:
                     company_trans = best_match[0]
                     details = best_match[1]
                     
-                    self._log("debug", f"  ✅ 模糊匹配成功: 银行 {bank_trans.id} <-> 企业 {company_trans.id} (分数 {best_score:.2f})")
+                    self._log_debug(f"  ✅ 模糊匹配成功: 银行 {bank_trans.id} <-> 企业 {company_trans.id} (分数 {best_score:.2f})")
                     
                     matched_results.append(MatchResult(
                         bank_transaction=bank_trans,
@@ -437,7 +442,7 @@ class Reconciler:
             if company_id in company_unmatched:
                 del company_unmatched[company_id]
         
-        self._log("debug", f"模糊匹配完成: 新增 {len(matched_bank_ids)} 条匹配")
+        self._log_debug(f"模糊匹配完成: 新增 {len(matched_bank_ids)} 条匹配")
         return matched_results
     
     def _detect_all_conflicts(
@@ -446,7 +451,7 @@ class Reconciler:
         all_company: Dict[str, Transaction],
         matched_results: List[MatchResult],
     ) -> List[ConflictInfo]:
-        self._log("debug", "检测所有潜在冲突...")
+        self._log_debug("检测潜在冲突...")
         
         conflicts: List[ConflictInfo] = []
         
@@ -460,11 +465,7 @@ class Reconciler:
         
         for bank_trans in all_bank.values():
             for company_trans in all_company.values():
-                if bank_trans.id in matched_bank_to_company:
-                    if matched_bank_to_company[bank_trans.id] == company_trans.id:
-                        continue
-                
-                direction_ok, direction_note = self._is_direction_match(bank_trans, company_trans)
+                direction_ok, direction_note = is_direction_compatible(bank_trans, company_trans)
                 if not direction_ok:
                     continue
                 
@@ -507,15 +508,6 @@ class Reconciler:
         
         for company_id, candidates in company_to_bank_candidates.items():
             if len(candidates) > 1:
-                if len(candidates) == 2:
-                    c1, c2 = candidates
-                    if c1.is_already_matched and not c2.is_already_matched:
-                        if matched_company_to_bank.get(company_id) == c1.bank_id:
-                            continue
-                    elif c2.is_already_matched and not c1.is_already_matched:
-                        if matched_company_to_bank.get(company_id) == c2.bank_id:
-                            continue
-                
                 company_trans = all_company.get(company_id)
                 conflict_info = ConflictInfo(
                     company_id=company_id,
@@ -525,9 +517,10 @@ class Reconciler:
                 )
                 conflicts.append(conflict_info)
                 
-                self._log("debug", f"  ⚠️  检测到冲突: 企业 {company_id} 有 {len(candidates)} 个潜在银行匹配:")
+                self._log_debug(f"  ⚠️  检测到冲突: 企业 {company_id} 有 {len(candidates)} 个潜在银行匹配:")
                 for i, c in enumerate(candidates, 1):
-                    self._log("debug", f"    [{i}] 银行 {c.bank_id}: 相似度 {c.similarity:.1%}, 已匹配={c.is_already_matched}")
+                    status = "【已匹配】" if c.is_already_matched else ""
+                    self._log_debug(f"    [{i}] 银行 {c.bank_id} {status}: 相似度 {c.similarity:.1%}, 日期差 {c.date_diff}天, 金额差 {c.amount_diff}")
         
-        self._log("debug", f"冲突检测完成: 发现 {len(conflicts)} 个冲突")
+        self._log_debug(f"冲突检测完成: 发现 {len(conflicts)} 个冲突")
         return conflicts

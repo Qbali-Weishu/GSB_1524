@@ -8,22 +8,67 @@ from .models import Transaction, is_direction_compatible
 
 
 BUSINESS_KEYWORDS = {
-    "alipay": ["支付宝", "alipay", "ali-pay"],
+    "alipay": ["支付宝", "alipay", "ali-pay", "阿里"],
     "wechat": ["微信", "财付通", "wechat", "weixin", "微信支付"],
-    "salary": ["工资", "薪资", "代发", "发放", "薪酬"],
-    "fee": ["手续费", "服务费", "费用", "fee"],
-    "tax": ["税费", "税务", "增值税", "tax"],
+    "salary": ["工资", "薪资", "代发", "发放", "薪酬", "工资发放"],
+    "fee": ["手续费", "服务费", "费用", "fee", "年费", "账户管理费"],
+    "tax": ["税费", "税务", "增值税", "tax", "国税", "地税"],
     "rent": ["租金", "房租", "rent"],
-    "utility": ["水电费", "通讯费", "电话费", "宽带费"],
+    "utility": ["水电费", "通讯费", "电话费", "宽带费", "网费", "电费"],
     "interest": ["利息", "结息", "interest"],
-    "transfer": ["转账", "汇款", "transfer"],
+    "transfer": ["转账", "汇款", "transfer", "网银转账", "手机转账"],
     "withdraw": ["取款", "提现", "withdraw", "atm"],
-    "consume": ["消费", "采购", "购买", "consume", "pos"],
-    "repayment": ["还款", "还贷", "repayment"],
-    "income": ["收入", "收款", "进账", "income"],
-    "expense": ["支出", "付款", "付出", "expense"],
-    "reserve": ["备付金", "准备金", "reserve"],
+    "consume": ["消费", "采购", "购买", "consume", "pos", "刷卡"],
+    "repayment": ["还款", "还贷", "repayment", "还贷款"],
+    "income": ["收入", "收款", "进账", "income", "回款"],
+    "expense": ["支出", "付款", "付出", "expense", "支付"],
+    "reserve": ["备付金", "准备金", "reserve", "客户备付金"],
+    "loan": ["借款", "贷款", "loan", "借入"],
+    "salary_issue": ["发放工资", "代发工资", "发工资"],
 }
+
+
+SYNONYM_MAPPING = {
+    "客户备付金": "收款",
+    "备付金": "收款",
+    "代发": "发放",
+    "代发工资": "工资",
+    "工资发放": "工资",
+    "发放工资": "工资",
+    "网银转账": "转账",
+    "手机转账": "转账",
+    "pos消费": "消费",
+    "刷卡消费": "消费",
+    "提现": "取款",
+    "atm取款": "取款",
+    "结息": "利息",
+    "利息收入": "利息",
+    "账户管理费": "手续费",
+    "年费": "手续费",
+    "服务费": "手续费",
+    "回款": "收款",
+    "进账": "收入",
+    "付出": "支出",
+    "支付": "支出",
+    "还贷款": "还款",
+    "还贷": "还款",
+    "借入": "借款",
+    "贷款": "借款",
+    "财付通": "微信支付",
+    "微信支付": "微信",
+    "阿里": "支付宝",
+}
+
+
+def apply_synonyms(text: str) -> str:
+    if not text:
+        return text
+    
+    result = text.lower()
+    for old_word, new_word in SYNONYM_MAPPING.items():
+        result = result.replace(old_word.lower(), new_word.lower())
+    
+    return result
 
 
 def levenshtein_distance(s1: str, s2: str) -> int:
@@ -72,6 +117,24 @@ def normalize_text(text: str) -> str:
     return text
 
 
+def extract_company_name(text: str) -> Optional[str]:
+    if not text:
+        return None
+    
+    text = text.lower()
+    
+    match = re.search(r'[-_——]\s*([^-_——]+?(?:有限公司|股份公司|集团公司|公司|有限责任|科技|贸易|实业))', text, re.IGNORECASE)
+    if match:
+        return match.group(1).strip().lower()
+    
+    pattern = r'\b([\u4e00-\u9fa5]{2,20}(?:有限公司|股份公司|集团公司|公司|有限责任|科技|贸易|实业))\b'
+    matches = re.findall(pattern, text, re.IGNORECASE)
+    if matches:
+        return matches[-1].strip().lower()
+    
+    return None
+
+
 def extract_business_keywords(text: str) -> Set[str]:
     keywords = set()
     text_lower = text.lower()
@@ -111,23 +174,41 @@ def string_similarity(s1: str, s2: str) -> float:
     if s1_norm == s2_norm:
         return 1.0
     
-    difflib_ratio = difflib.SequenceMatcher(None, s1_norm, s2_norm).ratio()
+    company1 = extract_company_name(s1)
+    company2 = extract_company_name(s2)
+    company_match = company1 and company2 and company1 == company2
     
-    max_len = max(len(s1_norm), len(s2_norm))
+    s1_syn = apply_synonyms(s1_norm)
+    s2_syn = apply_synonyms(s2_norm)
+    
+    difflib_ratio = difflib.SequenceMatcher(None, s1_syn, s2_syn).ratio()
+    
+    max_len = max(len(s1_syn), len(s2_syn))
     if max_len == 0:
         levenshtein_sim = 1.0
     else:
-        distance = levenshtein_distance(s1_norm, s2_norm)
+        distance = levenshtein_distance(s1_syn, s2_syn)
         levenshtein_sim = 1.0 - (distance / max_len)
     
     base_sim = difflib_ratio * 0.6 + levenshtein_sim * 0.4
     
-    kw_score = keyword_match_score(s1_norm, s2_norm)
+    kw_score = keyword_match_score(s1_syn, s2_syn)
+    
+    if company_match:
+        if base_sim < 0.4:
+            base_sim = 0.6
+        elif base_sim < 0.5:
+            base_sim = 0.7
+        elif base_sim < 0.6:
+            base_sim = 0.75
     
     if kw_score > 0:
         final_sim = base_sim * 0.8 + kw_score * 0.2
     else:
         final_sim = base_sim
+    
+    if company_match and kw_score > 0:
+        final_sim = final_sim * 0.9 + 0.1
     
     return max(0.0, min(1.0, final_sim))
 
@@ -161,29 +242,7 @@ def is_match(
     amount_tolerance: Decimal = Decimal("0.01"),
     description_threshold: float = 0.6,
 ) -> Tuple[bool, dict]:
-    bank_is_expense = bank_trans.is_debit() or bank_trans.amount < 0
-    bank_is_income = bank_trans.is_credit() or bank_trans.amount > 0
-    company_is_expense = company_trans.is_expense() or company_trans.amount < 0
-    company_is_income = company_trans.is_income() or company_trans.amount > 0
-    
-    direction_ok = False
-    direction_note = ""
-    
-    if bank_is_expense and company_is_expense:
-        direction_ok = True
-        direction_note = "银行支出 == 企业支出"
-    elif bank_is_income and company_is_income:
-        direction_ok = True
-        direction_note = "银行收入 == 企业收入"
-    elif bank_is_expense and company_is_income:
-        direction_ok = False
-        direction_note = "方向不匹配: 银行支出 vs 企业收入"
-    elif bank_is_income and company_is_expense:
-        direction_ok = False
-        direction_note = "方向不匹配: 银行收入 vs 企业支出"
-    else:
-        direction_ok = True
-        direction_note = "方向未知，假设兼容"
+    direction_ok, direction_note = is_direction_compatible(bank_trans, company_trans)
     
     if not direction_ok:
         return False, {

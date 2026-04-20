@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import sys
+import logging
 from decimal import Decimal
 
 from bank_reconciliation.config import (
@@ -13,6 +14,9 @@ from bank_reconciliation.config import (
 from bank_reconciliation.io_utils import CSVReader, ColumnMapping
 from bank_reconciliation.reconciler import Reconciler
 from bank_reconciliation.report_generator import ReportGenerator
+
+
+logger = logging.getLogger(__name__)
 
 
 def parse_column_mapping(arg_value: str) -> ColumnMapping:
@@ -26,6 +30,20 @@ def parse_column_mapping(arg_value: str) -> ColumnMapping:
         return ColumnMapping.from_json(arg_value)
     except json.JSONDecodeError:
         raise ValueError(f"无效的列映射配置: {arg_value}")
+
+
+def setup_logging(verbose_level: int):
+    if verbose_level >= 2:
+        log_level = logging.DEBUG
+    elif verbose_level >= 1:
+        log_level = logging.INFO
+    else:
+        log_level = logging.WARNING
+    
+    logging.basicConfig(
+        level=log_level,
+        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    )
 
 
 def main():
@@ -54,8 +72,11 @@ def main():
       --bank-column-map '{"date": "col_0", "amount": "col_1", "description": "col_2"}' \
       --company-column-map '{"date": "col_0", "amount": "col_1", "description": "col_2"}'
 
-  # 详细匹配日志
+  # 详细匹配日志 (-v 基本信息, -vv 匹配过程)
   python reconcile.py -b bank.csv -c company.csv -v -v
+
+  # 使用GBK编码读取CSV
+  python reconcile.py -b bank.csv -c company.csv --encoding gbk
         """,
     )
     
@@ -108,6 +129,12 @@ def main():
         help="CSV文件没有表头行，列名将自动命名为col_0, col_1, col_2...",
     )
     parser.add_argument(
+        "--encoding",
+        type=str,
+        default="utf-8",
+        help="CSV文件编码格式 (默认: utf-8, 可指定 gbk, gb2312 等)",
+    )
+    parser.add_argument(
         "-o", "--output",
         help="输出文本报告的文件路径",
     )
@@ -123,7 +150,7 @@ def main():
         "-v", "--verbose",
         action="count",
         default=0,
-        help="显示详细输出 (-v 显示详细日志, -vv 显示匹配过程)",
+        help="显示详细输出 (-v 显示基本信息, -vv 显示详细匹配过程)",
     )
     parser.add_argument(
         "--no-conflict-detection",
@@ -133,8 +160,10 @@ def main():
     
     args = parser.parse_args()
     
+    setup_logging(args.verbose)
+    
     has_header = not args.no_header
-    verbose_logging = args.verbose >= 2
+    encoding = args.encoding
     
     bank_column_mapping = None
     company_column_mapping = None
@@ -154,7 +183,7 @@ def main():
     if args.company_column_map:
         company_column_mapping = parse_column_mapping(args.company_column_map)
     
-    if args.verbose:
+    if args.verbose >= 1:
         print("=" * 60)
         print("银行对账工具")
         print("=" * 60)
@@ -166,6 +195,7 @@ def main():
         print(f"  描述相似度阈值: {args.similarity_threshold:.0%}")
         print(f"  冲突检测: {'禁用' if args.no_conflict_detection else '启用'}")
         print(f"  CSV有表头: {has_header}")
+        print(f"  编码格式: {encoding}")
         print(f"  详细日志级别: {args.verbose}")
         if bank_column_mapping:
             print(f"  银行列映射: {bank_column_mapping.to_dict()}")
@@ -173,27 +203,39 @@ def main():
             print(f"  企业列映射: {company_column_mapping.to_dict()}")
     
     try:
-        if args.verbose:
+        if args.verbose >= 1:
             print("\n正在读取银行流水...")
         bank_trans = CSVReader.read_bank_statement(
             args.bank_statement, 
             column_mapping=bank_column_mapping,
             has_header=has_header,
+            encoding=encoding,
         )
-        if args.verbose:
+        
+        if not bank_trans:
+            print("错误: 银行记录为空，请检查文件")
+            sys.exit(1)
+        
+        if args.verbose >= 1:
             print(f"  读取到 {len(bank_trans)} 条银行记录")
         
-        if args.verbose:
+        if args.verbose >= 1:
             print("正在读取企业账务...")
         company_trans = CSVReader.read_company_books(
             args.company_books, 
             column_mapping=company_column_mapping,
             has_header=has_header,
+            encoding=encoding,
         )
-        if args.verbose:
+        
+        if not company_trans:
+            print("错误: 企业记录为空，请检查文件")
+            sys.exit(1)
+        
+        if args.verbose >= 1:
             print(f"  读取到 {len(company_trans)} 条企业记录")
         
-        if args.verbose:
+        if args.verbose >= 1:
             print("\n正在执行对账匹配...")
         
         reconciler = Reconciler(
@@ -201,13 +243,13 @@ def main():
             amount_tolerance=Decimal(str(args.amount_tolerance)),
             description_threshold=args.similarity_threshold,
             detect_conflicts=not args.no_conflict_detection,
-            verbose=verbose_logging,
+            verbose=args.verbose,
         )
         
         result = reconciler.reconcile(bank_trans, company_trans)
         
         stats = result.statistics()
-        if args.verbose:
+        if args.verbose >= 1:
             print(f"\n对账完成!")
             print(f"  已匹配: {stats['matched_count']} 条")
             print(f"    精确匹配: {stats['exact_matched_count']} 条")
@@ -227,9 +269,9 @@ def main():
         if args.excel_output:
             ReportGenerator.generate_excel_report(result, args.excel_output)
         
-        if not args.output and not args.verbose:
+        if not args.output and args.verbose < 1:
             print(text_report)
-        elif args.verbose:
+        elif args.verbose >= 1:
             print("\n" + "=" * 60)
             print("详细报告:")
             print("=" * 60)
@@ -240,9 +282,15 @@ def main():
     except FileNotFoundError as e:
         print(f"错误: 找不到文件 - {e}", file=sys.stderr)
         sys.exit(1)
+    except ValueError as e:
+        print(f"错误: {e}", file=sys.stderr)
+        if args.verbose >= 1:
+            import traceback
+            traceback.print_exc()
+        sys.exit(1)
     except Exception as e:
         print(f"错误: {e}", file=sys.stderr)
-        if args.verbose:
+        if args.verbose >= 1:
             import traceback
             traceback.print_exc()
         sys.exit(1)

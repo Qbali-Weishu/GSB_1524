@@ -84,12 +84,6 @@ class Transaction:
                 self.direction = "EXPENSE"
             elif self.amount > 0:
                 self.direction = "INCOME"
-        
-        if self.amount < 0 and self.transaction_type == "CREDIT":
-            self.amount = abs(self.amount)
-            self.transaction_type = "DEBIT"
-        if self.amount > 0 and self.transaction_type == "DEBIT":
-            self.amount = -self.amount
     
     @staticmethod
     def _chinese_to_arabic(text: str) -> str:
@@ -109,11 +103,8 @@ class Transaction:
         
         if HAS_DATEUTIL:
             try:
-                dt = dateutil_parser.parse(date_str, fuzzy=True, default=datetime(current_year, 1, 1))
-                result = dt.date()
-                if result > today:
-                    result = date(current_year - 1, result.month, result.day)
-                return result
+                dt = dateutil_parser.parse(date_str, fuzzy=True)
+                return dt.date()
             except (ValueError, TypeError):
                 pass
         
@@ -183,16 +174,16 @@ class Transaction:
         raise ValueError(f"无法解析日期格式: {date_str}")
     
     def is_debit(self) -> bool:
-        return self.transaction_type == "DEBIT" or self.amount < 0
+        return self.amount < 0
     
     def is_credit(self) -> bool:
-        return self.transaction_type == "CREDIT" or self.amount > 0
+        return self.amount > 0
     
     def is_expense(self) -> bool:
-        return self.direction == "EXPENSE" or self.amount < 0
+        return self.amount < 0
     
     def is_income(self) -> bool:
-        return self.direction == "INCOME" or self.amount > 0
+        return self.amount > 0
     
     def get_abs_amount(self) -> Decimal:
         return abs(self.amount)
