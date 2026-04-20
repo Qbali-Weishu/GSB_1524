@@ -4,6 +4,12 @@ from decimal import Decimal
 from dataclasses import dataclass, field
 from typing import Optional, Dict, Any, List, Tuple
 
+try:
+    from dateutil import parser as dateutil_parser
+    HAS_DATEUTIL = True
+except ImportError:
+    HAS_DATEUTIL = False
+
 
 DATE_FORMATS = [
     "%Y-%m-%d",
@@ -30,7 +36,22 @@ CHINESE_NUM_MAPPING = {
     "二十": "20", "二十一": "21", "二十二": "22", "二十三": "23",
     "二十四": "24", "二十五": "25", "二十六": "26", "二十七": "27",
     "二十八": "28", "二十九": "29", "三十": "30", "三十一": "31",
+    "壹": "1", "贰": "2", "叁": "3", "肆": "4", "伍": "5",
+    "陆": "6", "柒": "7", "捌": "8", "玖": "9",
+    "拾": "10", "佰": "100", "仟": "1000",
 }
+
+
+def chinese_to_number(chinese_text: str) -> str:
+    if not chinese_text:
+        return ""
+    
+    text = chinese_text
+    
+    for chinese, arabic in CHINESE_NUM_MAPPING.items():
+        text = text.replace(chinese, arabic)
+    
+    return text
 
 
 @dataclass
@@ -72,13 +93,7 @@ class Transaction:
     
     @staticmethod
     def _chinese_to_arabic(text: str) -> str:
-        if not text:
-            return text
-        
-        for chinese, arabic in CHINESE_NUM_MAPPING.items():
-            text = text.replace(chinese, arabic)
-        
-        return text
+        return chinese_to_number(text)
     
     @staticmethod
     def _parse_date(date_str: str) -> date:
@@ -91,6 +106,16 @@ class Transaction:
         
         today = date.today()
         current_year = today.year
+        
+        if HAS_DATEUTIL:
+            try:
+                dt = dateutil_parser.parse(date_str, fuzzy=True, default=datetime(current_year, 1, 1))
+                result = dt.date()
+                if result > today:
+                    result = date(current_year - 1, result.month, result.day)
+                return result
+            except (ValueError, TypeError):
+                pass
         
         date_str = re.sub(r'\s+', '', date_str)
         date_str = re.sub(r'[年月日号/.\-]+', '-', date_str)

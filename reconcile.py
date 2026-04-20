@@ -47,6 +47,15 @@ def main():
   python reconcile.py -b bank.csv -c company.csv \
       --bank-column-map '{"date": "交易日期", "amount": "交易金额", "description": "摘要"}' \
       --company-column-map column_mapping.json
+
+  # 无表头CSV（使用列索引）
+  python reconcile.py -b bank.csv -c company.csv \
+      --no-header \
+      --bank-column-map '{"date": "col_0", "amount": "col_1", "description": "col_2"}' \
+      --company-column-map '{"date": "col_0", "amount": "col_1", "description": "col_2"}'
+
+  # 详细匹配日志
+  python reconcile.py -b bank.csv -c company.csv -v -v
         """,
     )
     
@@ -81,17 +90,22 @@ def main():
     parser.add_argument(
         "--bank-column-map",
         type=str,
-        help="银行CSV列名映射，可以是JSON字符串或配置文件路径",
+        help="银行CSV列名映射，可以是JSON字符串或配置文件路径。无表头时使用col_0, col_1...",
     )
     parser.add_argument(
         "--company-column-map",
         type=str,
-        help="企业CSV列名映射，可以是JSON字符串或配置文件路径",
+        help="企业CSV列名映射，可以是JSON字符串或配置文件路径。无表头时使用col_0, col_1...",
     )
     parser.add_argument(
         "--column-map",
         type=str,
         help="统一的CSV列名映射配置文件路径",
+    )
+    parser.add_argument(
+        "--no-header",
+        action="store_true",
+        help="CSV文件没有表头行，列名将自动命名为col_0, col_1, col_2...",
     )
     parser.add_argument(
         "-o", "--output",
@@ -107,8 +121,9 @@ def main():
     )
     parser.add_argument(
         "-v", "--verbose",
-        action="store_true",
-        help="显示详细输出",
+        action="count",
+        default=0,
+        help="显示详细输出 (-v 显示详细日志, -vv 显示匹配过程)",
     )
     parser.add_argument(
         "--no-conflict-detection",
@@ -117,6 +132,9 @@ def main():
     )
     
     args = parser.parse_args()
+    
+    has_header = not args.no_header
+    verbose_logging = args.verbose >= 2
     
     bank_column_mapping = None
     company_column_mapping = None
@@ -147,6 +165,8 @@ def main():
         print(f"  金额容忍度: ±{args.amount_tolerance}")
         print(f"  描述相似度阈值: {args.similarity_threshold:.0%}")
         print(f"  冲突检测: {'禁用' if args.no_conflict_detection else '启用'}")
+        print(f"  CSV有表头: {has_header}")
+        print(f"  详细日志级别: {args.verbose}")
         if bank_column_mapping:
             print(f"  银行列映射: {bank_column_mapping.to_dict()}")
         if company_column_mapping:
@@ -157,7 +177,8 @@ def main():
             print("\n正在读取银行流水...")
         bank_trans = CSVReader.read_bank_statement(
             args.bank_statement, 
-            column_mapping=bank_column_mapping
+            column_mapping=bank_column_mapping,
+            has_header=has_header,
         )
         if args.verbose:
             print(f"  读取到 {len(bank_trans)} 条银行记录")
@@ -166,7 +187,8 @@ def main():
             print("正在读取企业账务...")
         company_trans = CSVReader.read_company_books(
             args.company_books, 
-            column_mapping=company_column_mapping
+            column_mapping=company_column_mapping,
+            has_header=has_header,
         )
         if args.verbose:
             print(f"  读取到 {len(company_trans)} 条企业记录")
@@ -179,6 +201,7 @@ def main():
             amount_tolerance=Decimal(str(args.amount_tolerance)),
             description_threshold=args.similarity_threshold,
             detect_conflicts=not args.no_conflict_detection,
+            verbose=verbose_logging,
         )
         
         result = reconciler.reconcile(bank_trans, company_trans)

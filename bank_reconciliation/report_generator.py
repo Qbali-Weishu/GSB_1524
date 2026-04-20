@@ -3,19 +3,43 @@ from decimal import Decimal
 from typing import Dict, Any, List, Optional
 import json
 import os
+import sys
+import subprocess
 
-from .reconciler import ReconciliationResult, MatchResult, ConflictInfo
+from .reconciler import ReconciliationResult, MatchResult, ConflictInfo, ConflictCandidate
 from .models import Transaction
 
 
-try:
+def check_and_install_openpyxl():
+    try:
+        import openpyxl
+        return True
+    except ImportError:
+        print("=" * 60)
+        print("缺少 openpyxl 依赖，正在安装...")
+        print("=" * 60)
+        try:
+            subprocess.check_call(
+                [sys.executable, "-m", "pip", "install", "openpyxl", "-q"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL
+            )
+            print("openpyxl 安装成功！")
+            return True
+        except subprocess.CalledProcessError:
+            print("自动安装失败，请手动运行: pip install openpyxl")
+            return False
+    except Exception as e:
+        print(f"安装时发生错误: {e}")
+        return False
+
+
+HAS_OPENPYXL = check_and_install_openpyxl()
+if HAS_OPENPYXL:
     import openpyxl
     from openpyxl.styles import Font, Alignment, Border, Side, PatternFill, Color
     from openpyxl.utils import get_column_letter
     from openpyxl.formatting.rule import FormulaRule, CellIsRule, ColorScaleRule
-    HAS_OPENPYXL = True
-except ImportError:
-    HAS_OPENPYXL = False
 
 
 class ReportGenerator:
@@ -123,9 +147,18 @@ class ReportGenerator:
             
             for idx, conflict in enumerate(result.conflicts, 1):
                 report_lines.append(f"\n  【冲突 #{idx}】")
-                report_lines.append(f"    银行交易ID: {conflict.bank_id}")
-                report_lines.append(f"    潜在匹配企业ID: {', '.join(conflict.company_ids)}")
+                report_lines.append(f"    企业交易ID: {conflict.company_id}")
+                if conflict.company_transaction:
+                    report_lines.append(f"    企业交易描述: {conflict.company_transaction.description}")
+                    report_lines.append(f"    企业交易金额: {conflict.company_transaction.get_abs_amount()}")
                 report_lines.append(f"    原因: {conflict.reason}")
+                report_lines.append(f"    潜在银行匹配 ({len(conflict.bank_candidates)} 个):")
+                for j, candidate in enumerate(conflict.bank_candidates, 1):
+                    status = "【已匹配】" if candidate.is_already_matched else ""
+                    report_lines.append(f"      [{j}] 银行 {candidate.bank_id} {status}")
+                    report_lines.append(f"          日期: {candidate.bank_date}, 金额: {candidate.bank_amount}")
+                    report_lines.append(f"          描述: {candidate.bank_description}")
+                    report_lines.append(f"          相似度: {candidate.similarity:.1%}, 日期差: {candidate.date_diff}天")
         
         report_lines.append("\n" + "=" * 80)
         report_lines.append("报告结束")
@@ -176,10 +209,28 @@ class ReportGenerator:
                 },
             }
         
+        def candidate_to_dict(candidate: ConflictCandidate) -> Dict[str, Any]:
+            return {
+                "bank_id": candidate.bank_id,
+                "bank_description": candidate.bank_description,
+                "bank_date": str(candidate.bank_date),
+                "bank_amount": str(candidate.bank_amount),
+                "company_id": candidate.company_id,
+                "company_description": candidate.company_description,
+                "company_date": str(candidate.company_date),
+                "company_amount": str(candidate.company_amount),
+                "similarity": candidate.similarity,
+                "date_diff": candidate.date_diff,
+                "amount_diff": str(candidate.amount_diff),
+                "is_already_matched": candidate.is_already_matched,
+                "reason": candidate.reason,
+            }
+        
         def conflict_to_dict(conflict: ConflictInfo) -> Dict[str, Any]:
             return {
-                "bank_id": conflict.bank_id,
-                "company_ids": conflict.company_ids,
+                "company_id": conflict.company_id,
+                "company_transaction": transaction_to_dict(conflict.company_transaction) if conflict.company_transaction else None,
+                "bank_candidates": [candidate_to_dict(c) for c in conflict.bank_candidates],
                 "reason": conflict.reason,
             }
         
@@ -285,7 +336,7 @@ class ReportGenerator:
             "序号", "匹配类型",
             "银行日期", "银行金额", "银行类型", "银行描述", "银行ID",
             "企业日期", "企业金额", "企业类型", "企业描述", "企业ID",
-            "日期差(天)", "金额差", "描述相似度", "方向"
+            "日期差(天)", "金额差", "描述相似度(%)", "方向"
         ]
         
         for col_idx, header in enumerate(matched_headers):
@@ -356,8 +407,8 @@ class ReportGenerator:
         ws_matched.column_dimensions['L'].width = 12
         ws_matched.column_dimensions['M'].width = 10
         ws_matched.column_dimensions['N'].width = 10
-        ws_matched.column_dimensions['O'].width = 12
-        ws_matched.column_dimensions['P'].width = 15
+        ws_matched.column_dimensions['O'].width = 14
+        ws_matched.column_dimensions['P'].width = 18
         
         ws_bank_only = wb.create_sheet("银行独有项")
         
@@ -436,7 +487,11 @@ class ReportGenerator:
         if result.conflicts:
             ws_conflicts = wb.create_sheet("冲突待确认")
             
-            conflict_headers = ["序号", "银行交易ID", "潜在匹配企业ID", "原因"]
+            conflict_headers = [
+                "序号", "企业交易ID", "企业描述", "企业金额",
+                "候选银行ID", "银行描述", "银行日期", "银行金额",
+                "相似度(%)", "日期差(天)", "金额差", "是否已匹配", "备注"
+            ]
             
             for col_idx, header in enumerate(conflict_headers):
                 cell = ws_conflicts.cell(row=1, column=col_idx + 1, value=header)
@@ -445,25 +500,47 @@ class ReportGenerator:
                 cell.alignment = header_alignment
                 cell.border = thin_border
             
-            for row_idx, conflict in enumerate(result.conflicts, 2):
-                row_data = [
-                    row_idx - 1,
-                    conflict.bank_id,
-                    ", ".join(conflict.company_ids),
-                    conflict.reason,
-                ]
-                
-                for col_idx, value in enumerate(row_data):
-                    cell = ws_conflicts.cell(row=row_idx, column=col_idx + 1, value=value)
-                    cell.border = thin_border
-                    cell.alignment = Alignment(vertical="center")
-                    cell.fill = red_fill
-                    cell.font = red_font
+            row_idx = 2
+            for conflict in result.conflicts:
+                for candidate in conflict.bank_candidates:
+                    row_data = [
+                        row_idx - 1,
+                        conflict.company_id,
+                        candidate.company_description,
+                        float(candidate.company_amount),
+                        candidate.bank_id,
+                        candidate.bank_description,
+                        str(candidate.bank_date),
+                        float(candidate.bank_amount),
+                        round(candidate.similarity * 100, 2),
+                        candidate.date_diff,
+                        float(candidate.amount_diff),
+                        "是" if candidate.is_already_matched else "否",
+                        conflict.reason,
+                    ]
+                    
+                    for col_idx, value in enumerate(row_data):
+                        cell = ws_conflicts.cell(row=row_idx, column=col_idx + 1, value=value)
+                        cell.border = thin_border
+                        cell.alignment = Alignment(vertical="center")
+                        cell.fill = red_fill
+                        cell.font = red_font
+                    
+                    row_idx += 1
             
             ws_conflicts.column_dimensions['A'].width = 6
             ws_conflicts.column_dimensions['B'].width = 15
             ws_conflicts.column_dimensions['C'].width = 30
-            ws_conflicts.column_dimensions['D'].width = 40
+            ws_conflicts.column_dimensions['D'].width = 12
+            ws_conflicts.column_dimensions['E'].width = 15
+            ws_conflicts.column_dimensions['F'].width = 30
+            ws_conflicts.column_dimensions['G'].width = 12
+            ws_conflicts.column_dimensions['H'].width = 12
+            ws_conflicts.column_dimensions['I'].width = 12
+            ws_conflicts.column_dimensions['J'].width = 10
+            ws_conflicts.column_dimensions['K'].width = 10
+            ws_conflicts.column_dimensions['L'].width = 10
+            ws_conflicts.column_dimensions['M'].width = 30
         
         try:
             wb.save(output_file)
